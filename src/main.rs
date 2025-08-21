@@ -1,13 +1,12 @@
 use std::{
     any::type_name,
     io::Write,
-    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
 use bytemuck::cast_slice;
 use pollster::block_on;
-use rand::{random, Rng};
+use rand::Rng;
 use wgpu::util::DeviceExt;
 
 #[repr(C)]
@@ -31,22 +30,24 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let instance = wgpu::Instance::new(Default::default());
+    let instance = wgpu::Instance::new(&Default::default());
     let adapter = instance
         .request_adapter(&Default::default())
         .await
         .with_context(|| "Unable to require WGPU adapter")?;
-    let (device, queue) = adapter.request_device(&Default::default(), None).await?;
+    let (device, queue) = adapter.request_device(&Default::default()).await?;
 
     let module = device.create_shader_module(wgpu::include_wgsl!("sort.wgsl"));
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("Even-Odd Sort"),
         layout: None, // Implied from shader,
         module: &module,
-        entry_point: "even_odd_sort",
+        entry_point: Some("even_odd_sort"),
+        cache: None,
+        compilation_options: Default::default(),
     });
 
-    let count: u32 = 1024;
+    let count: u32 = 130;
     let mut rng = rand::thread_rng();
     let mut data = (0..count).map(|_| {
         rng.gen_range(0..255u32)
@@ -119,7 +120,7 @@ async fn run() -> Result<()> {
             0,
             &staging_buffer,
             0,
-            (std::mem::size_of::<u32>() * data.len()) as _,
+            data_buffer.size(),
         );
 
         queue.submit([encoder.finish()]);
@@ -128,7 +129,7 @@ async fn run() -> Result<()> {
             let buffer_slice = staging_buffer.slice(..);
             let (sender, receiver) = flume::bounded(1);
             buffer_slice.map_async(wgpu::MapMode::Read, move |r| sender.send(r).unwrap());
-            device.poll(wgpu::Maintain::Wait);
+            device.poll(wgpu::PollType::Wait).unwrap();
             receiver.recv_async().await.unwrap().unwrap();
 
             let bytes = buffer_slice.get_mapped_range();
@@ -194,8 +195,8 @@ fn create_staging_buffer<T>(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
     })
 }
 
-fn time_it<T>(f: impl FnOnce() -> T) -> (Duration, T) {
-    let start_time = Instant::now();
-    let data = f();
-    (start_time.elapsed(), data)
-}
+// fn time_it<T>(f: impl FnOnce() -> T) -> (Duration, T) {
+//     let start_time = Instant::now();
+//     let data = f();
+//     (start_time.elapsed(), data)
+// }
