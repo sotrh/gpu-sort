@@ -17,14 +17,16 @@ fn even_odd_sort(
     @builtin(global_invocation_id)
     gid: vec3<u32>,
 ) {
-    if gid.x >= settings.num_pairs {
+    let num_items = arrayLength(&data);
+    let pair_index = gid.x;
+
+    if pair_index >= num_items / 2u {
         return;
     }
 
-    let num_items = settings.num_pairs * 2u;
-    let a = gid.x * 2u + settings.offset;
-    // let b = a + 1u;
-    let b = (a + 1u) % num_items; // Should wrap around to the first
+    // even
+    var a = gid.x * 2u;
+    var b = (a + 1u) % num_items; // Should wrap around to the first
 
     if a < b && data[a] > data[b] {
         let temp = data[a];
@@ -32,6 +34,15 @@ fn even_odd_sort(
         data[b] = temp;
     }
 
-    // data[a] = settings.offset;
-    // data[b] = settings.offset;
+    storageBarrier();
+
+    // odd
+    a = gid.x * 2u + 1;
+    b = (a + 1u) % num_items; // Should wrap around to the first
+
+    if a < b && data[a] > data[b] {
+        let temp = data[a];
+        data[a] = data[b];
+        data[b] = temp;
+    }
 }

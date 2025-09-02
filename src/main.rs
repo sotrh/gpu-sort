@@ -47,48 +47,23 @@ async fn run() -> Result<()> {
         compilation_options: Default::default(),
     });
 
-    let count: u32 = 130;
+    let count: u32 = 1001;
     let mut rng = rand::thread_rng();
     let mut data = (0..count).map(|_| {
         rng.gen_range(0..255u32)
     }).collect::<Vec<_>>();
+    // let mut data = (0..count).rev().collect::<Vec<_>>();
 
     let data_buffer = buffer_from_slice(&device, false, &data);
     let staging_buffer = create_staging_buffer::<u32>(&device, data.len() as _);
 
-    let even_settings_buffer =
-        buffer_from_slice(&device, true, &[Settings::new(data.len() as u32 / 2, 1)]);
-
-    // Maybe look into dynamic offsets?
-    let odd_settings_buffer =
-        buffer_from_slice(&device, true, &[Settings::new(data.len() as u32 / 2, 0)]);
-
-    let even_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Even BindGroup"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: data_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: even_settings_buffer.as_entire_binding(),
-            },
-        ],
-    });
-
-    let odd_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Odd BindGroup"),
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: data_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: odd_settings_buffer.as_entire_binding(),
             },
         ],
     });
@@ -104,13 +79,7 @@ async fn run() -> Result<()> {
         });
 
         pass.set_pipeline(&pipeline);
-
-        // Odd
-        pass.set_bind_group(0, &odd_bind_group, &[]);
-        pass.dispatch_workgroups(num_work_groups, 1, 1);
-
-        // Even
-        pass.set_bind_group(0, &even_bind_group, &[]);
+        pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups(num_work_groups, 1, 1);
 
         drop(pass);
@@ -150,6 +119,7 @@ async fn run() -> Result<()> {
         writeln!(output_file, "{i:04}: {pass:?}")?;
     }
 
+    println!("Success!");
 
     Ok(())
 }
