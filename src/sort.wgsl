@@ -24,8 +24,8 @@ fn even_odd_sort(
         return;
     }
 
-    // even
-    var a = gid.x * 2u;
+    // odd
+    var a = gid.x * 2u + 1;
     var b = (a + 1u) % num_items; // Should wrap around to the first
 
     if a < b && data[a] > data[b] {
@@ -36,8 +36,8 @@ fn even_odd_sort(
 
     storageBarrier();
 
-    // odd
-    a = gid.x * 2u + 1;
+    // even
+    a = gid.x * 2u;
     b = (a + 1u) % num_items; // Should wrap around to the first
 
     if a < b && data[a] > data[b] {

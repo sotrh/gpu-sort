@@ -1,29 +1,10 @@
-use std::{
-    any::type_name,
-    io::Write,
-};
+use std::{any::type_name, borrow::Cow, io::Write};
 
 use anyhow::{Context, Result};
 use bytemuck::cast_slice;
 use pollster::block_on;
 use rand::Rng;
 use wgpu::util::DeviceExt;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Settings {
-    num_pairs: u32,
-    offset: u32,
-}
-
-impl Settings {
-    pub fn new(num_pairs: u32, offset: u32) -> Self {
-        Self {
-            num_pairs,
-            offset,
-        }
-    }
-}
 
 fn main() -> Result<()> {
     block_on(run())
@@ -47,32 +28,35 @@ async fn run() -> Result<()> {
         compilation_options: Default::default(),
     });
 
-    let count: u32 = 1001;
+    let count: u32 = 64 * 8;
+
     let mut rng = rand::thread_rng();
     let mut data = (0..count).map(|_| {
-        rng.gen_range(0..255u32)
+        rng.gen_range(0..count)
     }).collect::<Vec<_>>();
     // let mut data = (0..count).rev().collect::<Vec<_>>();
 
+    let num_passes = data.len() / 2 + data.len() % 2;
+
     let data_buffer = buffer_from_slice(&device, false, &data);
-    let staging_buffer = create_staging_buffer::<u32>(&device, data.len() as _);
+    let staging_buffer = create_staging_buffer::<u32>(&device, (data.len() * num_passes) as _);
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Odd BindGroup"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: data_buffer.as_entire_binding(),
-            },
-        ],
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: data_buffer.as_entire_binding(),
+        }],
     });
 
     // Sort the data
     let mut passes = Vec::new();
-    let num_work_groups = (data.len() as u32 / 64).max(1);
-    for _ in 0..(data.len() / 2) {
-        let mut encoder = device.create_command_encoder(&Default::default());
+    let num_work_groups = (data.len() / 128) as u32 + (data.len() % 128 > 0) as u32;
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+
+    for i in 0..num_passes {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Sort Pass"),
             timestamp_writes: None,
@@ -88,39 +72,82 @@ async fn run() -> Result<()> {
             &data_buffer,
             0,
             &staging_buffer,
-            0,
+            i as u64 * data_buffer.size(),
             data_buffer.size(),
         );
-
-        queue.submit([encoder.finish()]);
-
-        {
-            let buffer_slice = staging_buffer.slice(..);
-            let (sender, receiver) = flume::bounded(1);
-            buffer_slice.map_async(wgpu::MapMode::Read, move |r| sender.send(r).unwrap());
-            device.poll(wgpu::PollType::Wait).unwrap();
-            receiver.recv_async().await.unwrap().unwrap();
-
-            let bytes = buffer_slice.get_mapped_range();
-            let output = bytemuck::cast_slice::<u8, u32>(&bytes[..]);
-            passes.push(output.to_vec());
-        }
-
-        staging_buffer.unmap();
     }
 
-    let mut output_file = std::fs::File::create("output.txt")?;
-    writeln!(output_file, "before: {:?}", data)?;
+    queue.submit([encoder.finish()]);
+
+    passes.push(data.clone());
+
+    {
+        let buffer_slice = staging_buffer.slice(..);
+        let (sender, receiver) = flume::bounded(1);
+        buffer_slice.map_async(wgpu::MapMode::Read, move |r| sender.send(r).unwrap());
+        device.poll(wgpu::PollType::Wait).unwrap();
+        receiver.recv_async().await.unwrap().unwrap();
+
+        let bytes = buffer_slice.get_mapped_range();
+        let output = bytemuck::cast_slice::<u8, u32>(&bytes[..]);
+
+        for chunk in output.chunks(data.len()) {
+            passes.push(chunk.to_vec());
+        }
+    }
+
+    staging_buffer.unmap();
+
+    save_gif(&passes)?;
+    save_csv(&passes)?;
 
     data.sort();
     assert_eq!(&data, passes.last().unwrap());
 
-    for (i, pass) in passes.drain(..).enumerate() {
-        writeln!(output_file, "{i:04}: {pass:?}")?;
-    }
-
     println!("Success!");
 
+    Ok(())
+}
+
+fn save_gif(passes: &[Vec<u32>]) -> anyhow::Result<()> {
+    let color_map = &[0xFF, 0xFF, 0xFF, 0, 0, 0];
+    let size = passes[0].len() as u16;
+
+    let mut image = std::fs::File::create("output.gif")?;
+    let mut encoder = gif::Encoder::new(&mut image, size, size, color_map)?;
+
+    encoder.set_repeat(gif::Repeat::Infinite)?;
+
+    let mut buffer = vec![0u8; size as usize * size as usize];
+    for pass in passes {
+
+        for y in 0..pass.len() {
+            for x in 0..pass.len() {
+                let i = x + y * pass.len();
+                buffer[i] = (pass[pass.len() - 1 - x] > y as u32) as u8;
+            }
+        }
+
+        let mut frame = gif::Frame::default();
+        frame.width = size;
+        frame.height = size;
+        frame.buffer = Cow::Borrowed(&buffer);
+        encoder.write_frame(&frame)?;
+    }
+
+    Ok(())
+}
+
+fn save_csv(passes: &[Vec<u32>]) -> anyhow::Result<()> {
+    let mut output_file = std::fs::File::create("output.csv")?;
+    for (i, pass) in passes.iter().enumerate() {
+        write!(output_file, "{:04}", i)?;
+        for &x in pass {
+            write!(output_file, ", {x}")?;
+        }
+        writeln!(output_file)?
+    }
+    writeln!(output_file)?;
     Ok(())
 }
 
